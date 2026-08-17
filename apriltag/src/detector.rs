@@ -10,7 +10,11 @@ use crate::{
 use apriltag_sys as sys;
 use measurements::angle::Angle;
 use noisy_float::prelude::R32;
-use std::{ffi::c_int, mem::ManuallyDrop, ptr::NonNull};
+use std::{
+    ffi::{c_int, CString, NulError},
+    mem::ManuallyDrop,
+    ptr::{self, NonNull},
+};
 
 /// The detector builder that creates [Detector].
 #[derive(Debug)]
@@ -64,7 +68,10 @@ impl DetectorBuilder {
             }
         }
 
-        Ok(Detector { ptr: detector_ptr })
+        Ok(Detector {
+            ptr: detector_ptr,
+            debug_path: None,
+        })
     }
 }
 
@@ -76,9 +83,9 @@ impl Default for DetectorBuilder {
 
 /// The marker detector.
 #[derive(Debug)]
-#[repr(transparent)]
 pub struct Detector {
     pub(crate) ptr: NonNull<sys::apriltag_detector_t>,
+    debug_path: Option<CString>,
 }
 
 impl Detector {
@@ -133,7 +140,7 @@ impl Detector {
     /// Both very computationally inexpensive and generally recommended to be enabled. The option is ignored if decimation is disabled.
     pub fn set_refine_edges(&mut self, refine_edges: bool) {
         unsafe {
-            self.ptr.as_mut().refine_edges = refine_edges as c_int;
+            self.ptr.as_mut().refine_edges = refine_edges;
         }
     }
 
@@ -152,8 +159,30 @@ impl Detector {
     /// It is disabled by default.
     pub fn set_debug(&mut self, debug: bool) {
         unsafe {
-            self.ptr.as_mut().debug = debug as c_int;
+            self.ptr.as_mut().debug = debug;
         }
+    }
+
+    /// Set the directory used for debugging output.
+    ///
+    /// The directory must already exist. The path is copied and kept alive by
+    /// the detector. Debugging output must also be enabled with
+    /// [set_debug](Detector::set_debug).
+    pub fn set_debug_path(&mut self, debug_path: impl AsRef<[u8]>) -> Result<(), NulError> {
+        let debug_path = CString::new(debug_path.as_ref())?;
+        unsafe {
+            self.ptr.as_mut().debug_path = debug_path.as_ptr();
+        }
+        self.debug_path = Some(debug_path);
+        Ok(())
+    }
+
+    /// Reset the debugging output directory to the current working directory.
+    pub fn clear_debug_path(&mut self) {
+        unsafe {
+            self.ptr.as_mut().debug_path = ptr::null();
+        }
+        self.debug_path = None;
     }
 
     /// Set various thresholds for detecting quads as candidates for further processing.
@@ -173,11 +202,17 @@ impl Detector {
     pub unsafe fn from_raw(ptr: *mut sys::apriltag_detector_t) -> Self {
         Self {
             ptr: NonNull::new(ptr).unwrap(),
+            debug_path: None,
         }
     }
 
     /// Returns the underlying pointer.
-    pub fn into_raw(self) -> NonNull<sys::apriltag_detector_t> {
+    pub fn into_raw(mut self) -> NonNull<sys::apriltag_detector_t> {
+        // The C detector does not own debug_path. Clear it before releasing
+        // the CString that backs the pointer.
+        if self.debug_path.is_some() {
+            self.clear_debug_path();
+        }
         ManuallyDrop::new(self).ptr
     }
 }
@@ -239,5 +274,27 @@ impl QuadThresholds {
             min_white_black_diff: min_white_black_diff as c_int,
             deglitch: deglitch as c_int,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::CStr;
+
+    #[test]
+    fn detector_owns_debug_path() {
+        let mut detector = DetectorBuilder::new()
+            .add_family_bits(Family::tag_16h5(), 1)
+            .build()
+            .unwrap();
+
+        detector.set_debug_path("debug-output").unwrap();
+        let debug_path = unsafe { CStr::from_ptr(detector.ptr.as_ref().debug_path) };
+        assert_eq!(debug_path.to_bytes(), b"debug-output");
+
+        let detector_ptr = detector.into_raw();
+        assert!(unsafe { detector_ptr.as_ref().debug_path.is_null() });
+        drop(unsafe { Detector::from_raw(detector_ptr.as_ptr()) });
     }
 }

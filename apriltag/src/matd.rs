@@ -1,7 +1,10 @@
 //! The matrix type.
 
 use apriltag_sys as sys;
-use std::fmt::{self, Debug, Formatter};
+use std::{
+    fmt::{self, Debug, Formatter},
+    slice,
+};
 
 /// The wrapper type of a matrix reference.
 pub struct MatdRef<'a> {
@@ -24,7 +27,7 @@ impl<'a> MatdRef<'a> {
     /// The values are in row-major order.
     pub fn data(&self) -> &'a [f64] {
         let len = self.nrows() * self.ncols();
-        let data = unsafe { self.ref_.data.as_slice(len) };
+        let data = unsafe { slice::from_raw_parts(self.ref_.data, len) };
         data
     }
 
